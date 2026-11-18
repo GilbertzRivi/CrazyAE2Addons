@@ -169,14 +169,14 @@ public class EntropyCradleControllerBE extends AbstractMultiblockControllerBE {
         }
 
         int remaining = max - this.storedEnergy;
-        int maxAE = Math.min(remaining / 2, InsaneConfig.COMMON.CRADLE_CHARGING_SPEED.get());
+        int maxAE = Math.min((remaining + 1) / 2, InsaneConfig.COMMON.CRADLE_CHARGING_SPEED.get());
         if (maxAE <= 0) {
             return;
         }
 
         double extractedAE = grid.getEnergyService().extractAEPower(maxAE, Actionable.MODULATE, PowerMultiplier.CONFIG);
         if (extractedAE > 0) {
-            this.storedEnergy = Math.min(max, this.storedEnergy + (int) (extractedAE * 2));
+            this.storedEnergy = Math.min(max, this.storedEnergy + (int) Math.ceil(extractedAE * 2));
             setChanged();
         }
     }

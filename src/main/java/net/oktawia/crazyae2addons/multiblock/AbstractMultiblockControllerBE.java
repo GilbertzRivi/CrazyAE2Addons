@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.MenuType;
@@ -18,6 +19,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 import lombok.Getter;
 
@@ -147,11 +149,23 @@ public abstract class AbstractMultiblockControllerBE
 
     protected final void invalidateCapabilitiesAt(BlockPos pos) {
         Level level = getLevel();
-        if (level != null && !level.isClientSide()) {
-            BlockEntity be = level.getBlockEntity(pos);
-            if (be != null) {
-                be.invalidateCaps();
+        if (level == null || level.isClientSide()) {
+            return;
+        }
+
+        BlockEntity be;
+        if (level instanceof ServerLevel serverLevel) {
+            if (serverLevel.isOutsideBuildHeight(pos)) {
+                return;
             }
+            LevelChunk chunk = serverLevel.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+            be = chunk != null ? chunk.getBlockEntity(pos) : null;
+        } else {
+            be = level.getBlockEntity(pos);
+        }
+
+        if (be != null) {
+            be.invalidateCaps();
         }
     }
 

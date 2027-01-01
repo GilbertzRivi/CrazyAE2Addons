@@ -10,8 +10,11 @@ import com.lowdragmc.lowdraglib.syncdata.annotation.LazyManaged;
 import com.lowdragmc.lowdraglib.syncdata.annotation.Persisted;
 import com.lowdragmc.lowdraglib.syncdata.field.ManagedFieldHolder;
 
+import org.jetbrains.annotations.Nullable;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -21,6 +24,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.capability.IFluidHandler;
@@ -132,7 +136,12 @@ public class ResearchUnitBE extends AbstractMultiblockControllerBE implements IC
             return;
         }
 
-        BlockState state = level.getBlockState(pos);
+        LevelChunk chunk = getLoadedChunk(level, pos);
+        if (chunk == null) {
+            return;
+        }
+
+        BlockState state = chunk.getBlockState(pos);
         if (state.hasProperty(ResearchUnitFrameBlock.FORMED)
                 && state.getValue(ResearchUnitFrameBlock.FORMED) != formed) {
             level.setBlock(pos, state.setValue(ResearchUnitFrameBlock.FORMED, formed), Block.UPDATE_CLIENTS);
@@ -155,7 +164,7 @@ public class ResearchUnitBE extends AbstractMultiblockControllerBE implements IC
         TickRateModulation result = super.tickingRequest(node, ticksSinceLastCall);
 
         Level level = getLevel();
-        if (level != null && !level.isClientSide()) {
+        if (level != null && !level.isClientSide() && getLoadedChunk(level, getBlockPos()) != null) {
             refillPowerBuffer();
             refillFluidBuffer();
         }
@@ -173,7 +182,11 @@ public class ResearchUnitBE extends AbstractMultiblockControllerBE implements IC
         long tierSum = 0;
         long extra = 0;
         for (BlockPos pos : this.multiblockState.getBlocksBySymbol('Q')) {
-            Block block = level.getBlockState(pos).getBlock();
+            LevelChunk chunk = getLoadedChunk(level, pos);
+            if (chunk == null) {
+                continue;
+            }
+            Block block = chunk.getBlockState(pos).getBlock();
             tierSum += tierValue(block);
 
             ResourceLocation id = ForgeRegistries.BLOCKS.getKey(block);
@@ -297,6 +310,10 @@ public class ResearchUnitBE extends AbstractMultiblockControllerBE implements IC
     }
 
     private void refillFluidBuffer() {
+        if (!this.formed) {
+            return;
+        }
+
         Level level = getLevel();
         if (level == null) {
             return;
@@ -312,7 +329,13 @@ public class ResearchUnitBE extends AbstractMultiblockControllerBE implements IC
             return;
         }
 
-        BlockEntity tankBe = level.getBlockEntity(tanks.get(0));
+        BlockPos tankPos = tanks.get(0);
+        LevelChunk chunk = getLoadedChunk(level, tankPos);
+        if (chunk == null) {
+            return;
+        }
+
+        BlockEntity tankBe = chunk.getBlockEntity(tankPos);
         if (tankBe == null) {
             return;
         }
@@ -328,6 +351,20 @@ public class ResearchUnitBE extends AbstractMultiblockControllerBE implements IC
                 handler.drain(filled, IFluidHandler.FluidAction.EXECUTE);
             }
         });
+    }
+
+    private static @Nullable LevelChunk getLoadedChunk(Level level, BlockPos pos) {
+        if (level.isOutsideBuildHeight(pos)) {
+            return null;
+        }
+
+        int chunkX = pos.getX() >> 4;
+        int chunkZ = pos.getZ() >> 4;
+        if (level instanceof ServerLevel serverLevel) {
+            return serverLevel.getChunkSource().getChunkNow(chunkX, chunkZ);
+        }
+
+        return level.hasChunk(chunkX, chunkZ) ? level.getChunk(chunkX, chunkZ) : null;
     }
 
     private static int tierValue(Block block) {

@@ -13,13 +13,17 @@ import javax.annotation.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.chunk.LevelChunk;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import lombok.Getter;
 
 public final class MultiblockState {
@@ -40,6 +44,7 @@ public final class MultiblockState {
 
     private final Map<Character, List<BlockPos>> symbolPositions = new LinkedHashMap<>();
     private final Map<BlockPos, MultiblockDefinition.PatternEntry> entryByWorldPos = new LinkedHashMap<>();
+    private long[] structureChunks = new long[0];
 
     private int fastPollTimer;
     private int attachedValidateTimer;
@@ -61,6 +66,10 @@ public final class MultiblockState {
     }
 
     public void tick(Level level, BlockPos controllerPos, BlockState controllerState) {
+        if (getLoadedChunk(level, controllerPos) == null) {
+            return;
+        }
+
         Direction structureFacing = getStructureFacing(controllerState);
 
         boolean rebuilt = rebuildWorldCachesIfNeeded(controllerPos, structureFacing);
@@ -88,7 +97,7 @@ public final class MultiblockState {
             runFastPoll = true;
         }
 
-        if (!runFastPoll) {
+        if (!runFastPoll || !areAllStructureChunksLoaded(level)) {
             return;
         }
 
@@ -128,6 +137,7 @@ public final class MultiblockState {
         this.attachedPolledCallbacks.clear();
         this.symbolPositions.clear();
         this.entryByWorldPos.clear();
+        this.structureChunks = new long[0];
 
         this.formed = false;
         this.fastPollTimer = 0;
@@ -189,7 +199,12 @@ public final class MultiblockState {
             return this.registeredCallbacks.containsKey(worldPos);
         }
 
-        return matchesAllowedBlock(level.getBlockState(worldPos).getBlock(), symbolDef);
+        LevelChunk chunk = getLoadedChunk(level, worldPos);
+        if (chunk == null) {
+            return false;
+        }
+
+        return matchesAllowedBlock(chunk.getBlockState(worldPos).getBlock(), symbolDef);
     }
 
     private boolean rebuildWorldCachesIfNeeded(BlockPos controllerPos, Direction structureFacing) {
@@ -199,6 +214,8 @@ public final class MultiblockState {
 
         this.symbolPositions.clear();
         this.entryByWorldPos.clear();
+        LongOpenHashSet chunks = new LongOpenHashSet();
+        chunks.add(ChunkPos.asLong(controllerPos.getX() >> 4, controllerPos.getZ() >> 4));
 
         for (MultiblockDefinition.PatternEntry rotatedEntry : this.definition.getEntries(structureFacing)) {
             BlockPos worldPos = controllerPos.offset(
@@ -216,8 +233,10 @@ public final class MultiblockState {
             this.symbolPositions
                     .computeIfAbsent(rotatedEntry.symbol(), ignored -> new ArrayList<>())
                     .add(worldPos);
+            chunks.add(ChunkPos.asLong(worldPos.getX() >> 4, worldPos.getZ() >> 4));
         }
 
+        this.structureChunks = chunks.toLongArray();
         this.cachedControllerPos = controllerPos.immutable();
         this.cachedFacing = structureFacing;
         return true;
@@ -245,7 +264,12 @@ public final class MultiblockState {
             }
 
             BlockPos worldPos = entry.getKey();
-            Block block = level.getBlockState(worldPos).getBlock();
+            LevelChunk chunk = getLoadedChunk(level, worldPos);
+            if (chunk == null) {
+                return false;
+            }
+
+            Block block = chunk.getBlockState(worldPos).getBlock();
 
             if (!matchesAllowedBlock(block, symbolDef)) {
                 return false;
@@ -265,13 +289,19 @@ public final class MultiblockState {
                 continue;
             }
 
-            BlockState blockState = level.getBlockState(worldPos);
+            LevelChunk chunk = getLoadedChunk(level, worldPos);
+            if (chunk == null) {
+                detachAndRemove(this.attachedPolledCallbacks, worldPos);
+                continue;
+            }
+
+            BlockState blockState = chunk.getBlockState(worldPos);
             if (!matchesAllowedBlock(blockState.getBlock(), symbolDef)) {
                 detachAndRemove(this.attachedPolledCallbacks, worldPos);
                 continue;
             }
 
-            BlockEntity be = level.getBlockEntity(worldPos);
+            BlockEntity be = chunk.getBlockEntity(worldPos, LevelChunk.EntityCreationType.IMMEDIATE);
             if (!(be instanceof MultiblockCallback callback) || be.isRemoved()) {
                 detachAndRemove(this.attachedPolledCallbacks, worldPos);
                 continue;
@@ -313,12 +343,17 @@ public final class MultiblockState {
                 continue;
             }
 
-            BlockState blockState = level.getBlockState(worldPos);
+            LevelChunk chunk = getLoadedChunk(level, worldPos);
+            if (chunk == null) {
+                continue;
+            }
+
+            BlockState blockState = chunk.getBlockState(worldPos);
             if (!matchesAllowedBlock(blockState.getBlock(), symbolDef)) {
                 continue;
             }
 
-            BlockEntity be = level.getBlockEntity(worldPos);
+            BlockEntity be = chunk.getBlockEntity(worldPos, LevelChunk.EntityCreationType.IMMEDIATE);
             if (!(be instanceof MultiblockCallback callback) || be.isRemoved()) {
                 continue;
             }
@@ -397,12 +432,17 @@ public final class MultiblockState {
             return false;
         }
 
-        BlockState blockState = level.getBlockState(pos);
+        LevelChunk chunk = getLoadedChunk(level, pos);
+        if (chunk == null) {
+            return false;
+        }
+
+        BlockState blockState = chunk.getBlockState(pos);
         if (!matchesAllowedBlock(blockState.getBlock(), symbolDef)) {
             return false;
         }
 
-        BlockEntity be = level.getBlockEntity(pos);
+        BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.IMMEDIATE);
         if (!(be instanceof MultiblockCallback currentCallback)) {
             return false;
         }
@@ -412,6 +452,32 @@ public final class MultiblockState {
         }
 
         return currentCallback == callback;
+    }
+
+    private boolean areAllStructureChunksLoaded(Level level) {
+        for (long chunkKey : this.structureChunks) {
+            if (getLoadedChunk(level, ChunkPos.getX(chunkKey), ChunkPos.getZ(chunkKey)) == null) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static @Nullable LevelChunk getLoadedChunk(Level level, int chunkX, int chunkZ) {
+        if (level instanceof ServerLevel serverLevel) {
+            return serverLevel.getChunkSource().getChunkNow(chunkX, chunkZ);
+        }
+
+        return level.hasChunk(chunkX, chunkZ) ? level.getChunk(chunkX, chunkZ) : null;
+    }
+
+    private static @Nullable LevelChunk getLoadedChunk(Level level, BlockPos pos) {
+        if (level.isOutsideBuildHeight(pos)) {
+            return null;
+        }
+
+        return getLoadedChunk(level, pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     private MultiblockDefinition.SymbolDef requireSymbol(char symbol) {
